@@ -31,7 +31,7 @@ fun open(raw:ByteArray,k:SecretKey):ByteArray {
     return c.doFinal(raw,12,raw.size-12)
 }
 
-data class Part(val text:String="",val pic:String="",val id:String=uid())
+data class Part(val text:String="",val pic:String="",val id:String=uid(),val width:Int=100)
 data class Note(val id:String=uid(), val day:LocalDate=LocalDate.now(),
     val time:String=LocalTime.now().toString().take(5),val title:String="",
     val parts:List<Part> = listOf(Part()),val deleted:Long=0) {
@@ -41,12 +41,12 @@ data class Note(val id:String=uid(), val day:LocalDate=LocalDate.now(),
     val tags get()=Regex("""(?:^|\s)#([\p{L}\p{N}_-]+)""").findAll("$title\n$body").map{it.groupValues[1]}.distinct().toList()
     fun json()=JSONObject().put("id",id).put("day",day.toString()).put("time",time)
         .put("title",title).put("deleted",deleted).put("parts",JSONArray().apply{
-            parts.forEach {put(JSONObject().put("text",it.text).put("pic",it.pic).put("id",it.id))}
+            parts.forEach {put(JSONObject().put("text",it.text).put("pic",it.pic).put("id",it.id).put("width",it.width))}
         })
 }
 fun readNote(o:JSONObject):Note {
     val a=o.getJSONArray("parts")
-    val p=List(a.length()){i->a.getJSONObject(i).let{Part(it.getString("text"),it.getString("pic"),it.getString("id"))}}
+    val p=List(a.length()){i->a.getJSONObject(i).let{Part(it.getString("text"),it.getString("pic"),it.getString("id"),it.optInt("width",100).coerceIn(25,100))}}
     require(p.isNotEmpty() && p.last().pic.isEmpty() && p.distinctBy{it.id}.size==p.size)
     return Note(o.getString("id"),LocalDate.parse(o.getString("day")),o.getString("time"),
         o.getString("title"),p,o.optLong("deleted"))
