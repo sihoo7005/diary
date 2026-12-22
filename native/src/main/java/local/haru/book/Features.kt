@@ -20,3 +20,18 @@ fun tagAt(t:String,pos:Int):String?{
 }
 fun density(count:Int?)=when{count==null->0f;count<100->.14f;count<300->.29f;count<700->.48f;else->.83f}
 fun counts(notes:List<Note>):Map<LocalDate,Int> = notes.groupBy{it.day}.mapValues{it.value.sumOf{n->n.count}}
+fun related(note:Note,notes:List<Note>)=notes.filter{
+    it.deleted==0L&&it.id!=note.id&&(it.id in note.links||note.id in it.links)
+}.sortedWith(compareBy<Note>{it.day}.thenBy{it.time})
+
+fun addPoint(path:String,next:Int):String{
+    if(next !in 0..8||next.digitToChar() in path)return path
+    val last=path.lastOrNull()?.digitToInt()?:return next.toString()
+    val mx=last%3+next%3
+    val my=last/3+next/3
+    if(mx%2==0&&my%2==0){
+        val mid=my/2*3+mx/2
+        if(mid.digitToChar() !in path)return path+mid+next
+    }
+    return path+next
+}

@@ -34,13 +34,13 @@ fun open(raw:ByteArray,k:SecretKey):ByteArray {
 data class Part(val text:String="",val pic:String="",val id:String=uid(),val width:Int=100)
 data class Note(val id:String=uid(), val day:LocalDate=LocalDate.now(),
     val time:String=LocalTime.now().toString().take(5),val title:String="",
-    val parts:List<Part> = listOf(Part()),val deleted:Long=0) {
+    val parts:List<Part> = listOf(Part()),val deleted:Long=0,val links:List<String> = emptyList()) {
     val body get()=parts.joinToString("\n"){it.text}
     val heading get()=title.ifBlank {body.trim().lineSequence().first().ifBlank {"사진 기록"}}
     val count get()=parts.sumOf { it.text.codePointCount(0,it.text.length) }
     val tags get()=Regex("""(?:^|\s)#([\p{L}\p{N}_-]+)""").findAll("$title\n$body").map{it.groupValues[1]}.distinct().toList()
     fun json()=JSONObject().put("id",id).put("day",day.toString()).put("time",time)
-        .put("title",title).put("deleted",deleted).put("parts",JSONArray().apply{
+        .put("title",title).put("deleted",deleted).put("links",JSONArray(links)).put("parts",JSONArray().apply{
             parts.forEach {put(JSONObject().put("text",it.text).put("pic",it.pic).put("id",it.id).put("width",it.width))}
         })
 }
@@ -49,7 +49,9 @@ fun readNote(o:JSONObject):Note {
     val p=List(a.length()){i->a.getJSONObject(i).let{Part(it.getString("text"),it.getString("pic"),it.getString("id"),it.optInt("width",100).coerceIn(25,100))}}
     require(p.isNotEmpty() && p.last().pic.isEmpty() && p.distinctBy{it.id}.size==p.size)
     return Note(o.getString("id"),LocalDate.parse(o.getString("day")),o.getString("time"),
-        o.getString("title"),p,o.optLong("deleted"))
+        o.getString("title"),p,o.optLong("deleted"),o.optJSONArray("links")?.let{arr->
+            List(arr.length()){arr.getString(it)}.distinct()
+        }.orEmpty())
 }
 
 class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
@@ -97,7 +99,7 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
         require(b.size<1500000)
         db.execSQL("INSERT INTO photos VALUES(?,?)",arrayOf(id,seal(b,key)))
     }
-    private fun photo(id:String)=db.rawQuery("SELECT data FROM photos WHERE id=?",arrayOf(id)).use{c->
+    internal fun photo(id:String)=db.rawQuery("SELECT data FROM photos WHERE id=?",arrayOf(id)).use{c->
         check(c.moveToFirst());open(c.getBlob(0),key)
     }
     fun bitmap(id:String):Bitmap?=photo(id).let{BitmapFactory.decodeByteArray(it,0,it.size)}
@@ -164,11 +166,23 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
                     })
                 })
                 val notes=obj.getJSONArray("notes");val ids=mutableMapOf<String,String>()
-                repeat(notes.length()){i->val n=mapped(readNote(notes.getJSONObject(i)));insert(n)?.let{ids[n.id]=it}}
+                val incoming=List(notes.length()){mapped(readNote(notes.getJSONObject(it)))}
+                require(incoming.distinctBy{it.id}.size==incoming.size)
+                incoming.filter{existing[it.id]!=it}.forEach{ids[it.id]=if(it.id in existing)uid() else it.id}
+                // Copy unchanged parents as well if a linked target has a conflicting local version.
+                var changed=true
+                while(changed){
+                    changed=false
+                    for(n in incoming)if(n.id !in ids&&n.links.any{it in ids&&ids[it]!=it}){
+                        ids[n.id]=uid();changed=true
+                    }
+                }
+                fun remap(n:Note)=n.copy(id=ids[n.id]?:n.id,links=n.links.map{ids[it]?:it})
+                incoming.filter{it.id in ids}.forEach{insert(remap(it))}
                 val rev=obj.getJSONArray("history")
                 for(i in rev.length()-1 downTo 0){
                     val r=rev.getJSONObject(i);val n=readNote(r.getJSONObject("note"))
-                    ids[n.id]?.let{id->db.execSQL("INSERT INTO revisions VALUES(?,?,?)",arrayOf(id,r.getLong("stamp"),seal(mapped(n).copy(id=id).json().toString().toByteArray(),key)))}
+                    ids[n.id]?.let{id->db.execSQL("INSERT INTO revisions VALUES(?,?,?)",arrayOf(id,r.getLong("stamp"),seal(remap(mapped(n)).json().toString().toByteArray(),key)))}
                 }
             }
         }

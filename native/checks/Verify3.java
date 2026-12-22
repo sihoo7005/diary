@@ -7,8 +7,8 @@ class Verify3 {
   var day=LocalDate.of(2026,12,22);
   var a=new Part("앞","","a",100);var b=new Part("뒤","","b",100);
   var pic=new Part("","photo","c",50);
-  var n=new Note("a",day,"08:30","#일기 #생각정리",List.of(a,pic,b),0);
-  var m=new Note("b",day,"12:00","#생각정리",List.of(new Part("가😀","","t",100)),0);
+  var n=new Note("a",day,"08:30","#일기 #생각정리",List.of(a,pic,b),0,List.of());
+  var m=new Note("b",day,"12:00","#생각정리",List.of(new Part("가😀","","t",100)),0,List.of());
   assert FeaturesKt.rankTags(List.of(n,m)).get(0).getFirst().equals("생각정리");
   assert FeaturesKt.tagAt("아침 #생",5).equals("생");
   assert FeaturesKt.tagAt("아침 #생 ",6)==null;

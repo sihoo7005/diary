@@ -3,6 +3,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 
 import android.app.DatePickerDialog
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.relocation.*
 import androidx.compose.ui.window.Dialog
@@ -84,6 +88,19 @@ class Main:ComponentActivity(){
     private var external=false
     private var away:Long?=null
     private var attempted=false
+    private var retries=0
+    private var resumed=false
+    private var authJob:Job?=null
+    private var showPattern by mutableStateOf(true)
+    private var exporting:Export?=null
+    private val output=registerForActivityResult(CreateDocument("*/*")){uri->
+        external=false
+        val data=exporting;exporting=null
+        if(uri!=null&&data!=null)job{
+            withContext(worker){book.writeFile(uri,data)}
+            toast("내보내기 완료")
+        }
+    }
     private var grace by mutableLongStateOf(0L)
     private var speed by mutableFloatStateOf(1.5f)
     private var suggest by mutableStateOf(true)
@@ -118,7 +135,7 @@ class Main:ComponentActivity(){
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if(Build.VERSION.SDK_INT>=33)setRecentsScreenshotEnabled(false)
         displayMode=pref.getInt("displayMode",0);hue=pref.getInt("hue",0)
-        grace=pref.getLong("grace",0L);speed=pref.getFloat("speed",1.5f);suggest=pref.getBoolean("suggest",true)
+        showPattern=pref.getBoolean("showPattern",true);grace=pref.getLong("grace",0L);speed=pref.getFloat("speed",1.5f);suggest=pref.getBoolean("suggest",true)
         locked=pref.contains("hash")
         if(!locked)job{reload()}
         setContent{App()}
@@ -128,34 +145,56 @@ class Main:ComponentActivity(){
         if(pref.contains("hash")&&!external){
             away=SystemClock.elapsedRealtime()
             if(grace==0L)lockNow()
-            biometric?.cancel()
+            cancelAuth();attempted=false
         }
     }
-    private fun lockNow(){ locked=true;attempted=false;dialog="";zoom="" }
+    private fun lockNow(){ locked=true;attempted=false;retries=0;dialog="";zoom="" }
     override fun onStart(){
         super.onStart()
         away?.let{if(pref.contains("hash")&&SystemClock.elapsedRealtime()-it>=grace)lockNow()}
         away=null
     }
-    override fun onResume(){super.onResume();autoAuth()}
+    override fun onResume(){super.onResume();resumed=true;autoAuth()}
+    override fun onPause(){resumed=false;authJob?.cancel();super.onPause()}
+    override fun onWindowFocusChanged(focused:Boolean){
+        super.onWindowFocusChanged(focused)
+        if(focused)autoAuth()
+    }
+    private fun cancelAuth(){
+        authJob?.cancel()
+        val token=biometric;biometric=null;token?.cancel()
+    }
     private fun autoAuth(){
-        if(locked&&!attempted&&pref.getBoolean("bio",false)){
-            attempted=true
-            auth()
+        if(!locked||!resumed||attempted||biometric!=null||!pref.getBoolean("bio",false))return
+        authJob?.cancel()
+        authJob=scope.launch{
+            delay(if(retries==0)180L else 400L)
+            if(locked&&resumed&&hasWindowFocus()&&!attempted)auth()
         }
     }
-    override fun onDestroy(){biometric?.cancel();super.onDestroy();scope.launch{pending?.join();worker.close()}}
+    override fun onDestroy(){cancelAuth();super.onDestroy();scope.launch{pending?.join();worker.close()}}
     private fun unlock(){locked=false;if(notes.isEmpty())job{reload()}}
     private fun auth(){
-        biometric?.cancel()
+        if(!locked||!resumed||biometric!=null)return
+        attempted=true
         val signal=CancellationSignal();biometric=signal
         BiometricPrompt.Builder(this).setTitle("하루 잠금 해제")
-            .setNegativeButton("다른 방식",mainExecutor){_,_->}.build()
+            .setNegativeButton("다른 방식",mainExecutor){_,_->if(biometric===signal)biometric=null}.build()
             .authenticate(signal,mainExecutor,object:BiometricPrompt.AuthenticationCallback(){
                 override fun onAuthenticationSucceeded(result:BiometricPrompt.AuthenticationResult){
-                    if(!signal.isCanceled)unlock()
+                    if(biometric!==signal)return
+                    biometric=null
+                    if(locked&&resumed)unlock()
                 }
-                override fun onAuthenticationError(code:Int,msg:CharSequence){if(!signal.isCanceled)toast(msg.toString())}
+                override fun onAuthenticationError(code:Int,msg:CharSequence){
+                    if(biometric!==signal)return
+                    biometric=null
+                    when(code){
+                        5->if(retries++==0){attempted=false;autoAuth()}
+                        10,13->Unit
+                        else->toast(msg.toString())
+                    }
+                }
             })
     }
     private fun edit(n:Note?){
@@ -193,7 +232,7 @@ class Main:ComponentActivity(){
             if(next!=null)edit(next) else {draft=null;undo.clear();redo.clear()}
         }
     }
-    private val images=registerForActivityResult(OpenMultipleDocuments()){uris->
+    private val images=registerForActivityResult(PickMultipleVisualMedia()){uris->
         external=false
         val n=draft
         if(uris.isNotEmpty()&&n!=null)job{
@@ -542,13 +581,27 @@ class Main:ComponentActivity(){
                             })
                     }
                 }
+                val linked=related(n,active)
+                if(linked.isNotEmpty())item{Text("연결된 기록 · 오래된 순",fontWeight=FontWeight.Bold)}
+                items(linked,key={"linked-"+it.id}){other->
+                    val outgoing=other.id in n.links
+                    val incoming=n.id in other.links
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f).clickable(enabled=!busy){finishEdit(other)}.padding(10.dp)){
+                            Text(other.day.toString()+"  ·  "+when{incoming&&outgoing->"서로 연결";incoming->"이 글을 참조함";else->"이 글에서 연결"},fontSize=12.sp)
+                            Text(other.heading,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                        if(outgoing)TextButton(onClick={change(n.copy(links=n.links-other.id))}){Text("해제")}
+                    }
+                }
                 item{Spacer(Modifier.height(64.dp))}
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
                 if(matches.isNotEmpty()){
                     matches.forEach{(tag,_)->TextButton(onClick={insertTag(tag)}){Text("#$tag")}}
                 }else{
-                TextButton(onClick={external=true;images.launch(arrayOf("image/*"))},enabled=!busy){Text("＋ 사진")}
+                TextButton(onClick={dialog="기록 연결"},enabled=!busy){Text("연결")}
+                TextButton(onClick={external=true;images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))},enabled=!busy){Text("＋ 사진")}
                 TextButton(onClick={
                     insertTag("")
                     val idx=n.parts.indexOfFirst{it.id==focusId}
@@ -605,6 +658,11 @@ class Main:ComponentActivity(){
             Row{
                 TextButton(onClick={dialog="숫자 잠금"}){Text("숫자 4–6자리")}
                 TextButton(onClick={dialog="비밀번호 설정"}){Text("비밀번호")}
+                TextButton(onClick={dialog="패턴 설정"}){Text("패턴")}
+            }
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text("패턴 경로 표시",Modifier.weight(1f))
+                Switch(showPattern,{showPattern=it;pref.edit().putBoolean("showPattern",it).apply()})
             }
             if(pref.contains("hash")){
                 var bio by remember{mutableStateOf(pref.getBoolean("bio",false))}
@@ -616,17 +674,18 @@ class Main:ComponentActivity(){
             }
             HorizontalDivider()
             Text("데이터 관리",fontWeight=FontWeight.Bold)
-            listOf("휴지통","백업 저장","백업 복원").forEach{s->
+            listOf("휴지통","백업 저장","백업 복원","내보내기").forEach{s->
                 OutlinedButton(onClick={dialog=s},modifier=Modifier.fillMaxWidth(),enabled=!busy){Text(s)}
             }
             HorizontalDivider()
             Text("앱 정보",fontWeight=FontWeight.Bold)
-            Text("하루 0.3  ·  기기 내 저장\n휴지통의 기록은 30일 후 앱을 열 때 삭제됩니다.\n삭제나 기기 변경 전 백업을 보관하세요.",fontSize=13.sp)
+            Text("하루 0.4  ·  기기 내 저장\n휴지통의 기록은 30일 후 앱을 열 때 삭제됩니다.\n삭제나 기기 변경 전 백업을 보관하세요.",fontSize=13.sp)
             Spacer(Modifier.height(20.dp))
         }
     }
     @Composable fun Password(mode:String){
         val login=mode=="잠금 해제"
+        val pattern=mode=="패턴 설정"||login&&pref.getBoolean("pattern",false)
         val pin=mode=="숫자 잠금"||login&&pref.getBoolean("pin",false)
         val twice=!login&&mode!="백업 복원"
         var p by remember(mode){mutableStateOf("")}
@@ -634,12 +693,12 @@ class Main:ComponentActivity(){
         var error by remember(mode){mutableStateOf("")}
         fun submit(){
             if(busy)return
-            if(twice&&(p!=again||p.length<(if(pin)4 else 8)))error="길이와 일치 여부를 확인하세요."
+            if(twice&&(p!=again||p.length<(if(pin||pattern)4 else 8)))error="길이와 일치 여부를 확인하세요."
             else if(login){
                 if(System.currentTimeMillis()<pref.getLong("wait",0))error="잠시 후 다시 시도하세요."
                 else job{
                     val correct=withContext(worker){MessageDigest.isEqual(derive(p,pref.getString("salt","")!!).encoded,pref.getString("hash","")!!.bytes())}
-                    if(correct){pref.edit().remove("fails").remove("wait").apply();locked=false;reload()}
+                    if(correct){cancelAuth();pref.edit().remove("fails").remove("wait").apply();locked=false;reload()}
                     else{
                         val fails=pref.getInt("fails",0)+1
                         pref.edit().putInt("fails",fails).putLong("wait",System.currentTimeMillis()+if(fails>=5)30000L else 0L).apply()
@@ -651,11 +710,25 @@ class Main:ComponentActivity(){
                 if(twice)create.launch("Haru-${LocalDate.now()}.json") else restore.launch(arrayOf("*/*"))
             }else job{
                 val s=salt();val hash=withContext(worker){derive(p,s).encoded.b64()}
-                pref.edit().putString("salt",s).putString("hash",hash).putBoolean("pin",pin).remove("fails").remove("wait").apply()
+                pref.edit().putString("salt",s).putString("hash",hash).putBoolean("pattern",pattern).putBoolean("pin",pin).remove("fails").remove("wait").apply()
                 dialog="";toast("잠금 설정 완료")
             }
         }
         Text(if(login)"하루." else mode,fontSize=24.sp,fontWeight=FontWeight.Bold)
+        if(pattern){
+            var confirming by remember(mode){mutableStateOf(false)}
+            Text(if(login)"패턴을 그려 주세요" else if(confirming)"같은 패턴을 한 번 더 그려 주세요" else "점 4개 이상을 연결하세요")
+            PatternPad(showPattern){v->
+                error=""
+                when{
+                    v.length<4->error="점 4개 이상을 연결하세요."
+                    login->{p=v;submit()}
+                    !confirming->{p=v;confirming=true}
+                    else->{again=v;if(again!=p){error="패턴이 다릅니다. 다시 설정하세요.";p="";again="";confirming=false}else error="패턴이 일치합니다."}
+                }
+            }
+            if(!login)TextButton(onClick={p="";again="";error="";confirming=false}){Text("다시 그리기")}
+        }else{
         Text(when{login->if(pin)"숫자 잠금 해제" else "비밀번호를 입력하세요"
             mode=="백업 복원"->"기존 기록을 유지하며 백업을 추가합니다. 0.1 버전도 지원합니다."
             pin->"숫자 4–6자리"
@@ -674,16 +747,18 @@ class Main:ComponentActivity(){
                     imeAction=if(twice&&i==0)ImeAction.Next else ImeAction.Done),
                 keyboardActions=KeyboardActions(onDone={submit()}))
         }
-        Text(error,color=MaterialTheme.colorScheme.error)
+        }
+        Text(error,color=if(error=="패턴이 일치합니다.")MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
             if(!login)TextButton(onClick={dialog=""},enabled=!busy){Text("취소")}
             else if(pref.getBoolean("bio",false))TextButton(onClick={auth()}){Text("생체 인증")}
             Spacer(Modifier.width(8.dp))
-            Button(enabled=!busy,onClick={submit()}){Text(when(mode){"백업 저장"->"저장";"백업 복원"->"복원";"잠금 해제"->"확인";else->"설정"})}
+            if(!pattern||!login)Button(enabled=!busy&&(!pattern||p.length>=4&&again==p),onClick={submit()}){Text(when(mode){"백업 저장"->"저장";"백업 복원"->"복원";"잠금 해제"->"확인";else->"설정"})}
         }
     }
     @Composable fun Dialogs(){
         val mode=dialog
+        if(mode=="기록 연결"||mode=="내보내기"){SelectNotes(mode=="기록 연결");return}
         AlertDialog(onDismissRequest={if(!busy)dialog=""},confirmButton={
             if(mode=="휴지통"||mode=="수정 이력")TextButton(onClick={dialog=""},enabled=!busy){Text("닫기")}
         },text={
@@ -718,7 +793,7 @@ class Main:ComponentActivity(){
                         Button(colors=if(mode=="영구 삭제"||mode=="휴지통으로 이동")ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),onClick={
                             dialog=""
                             when(mode){
-                                "잠금 끄기"->pref.edit().remove("hash").remove("salt").remove("bio").apply()
+                                "잠금 끄기"->pref.edit().remove("hash").remove("pattern").remove("salt").remove("bio").apply()
                                 "영구 삭제"->job{withContext(worker){book.purge(listOf(target!!.id))};reload()}
                                 "휴지통으로 이동"->finishEdit(trash=true)
                                 else->{base=draft;change(target!!)}
@@ -803,13 +878,15 @@ class Main:ComponentActivity(){
     }
     @Composable fun Bars(values:List<Int>,labels:List<String>){
         val high=values.max().coerceAtLeast(1)
-        Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.Bottom){
-            values.forEachIndexed{i,n->Column(Modifier.widthIn(min=44.dp).padding(3.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                Text("$n",fontSize=11.sp)
-                Box(Modifier.width(19.dp).height((84f*n/high+1).dp).background(MaterialTheme.colorScheme.primary,RoundedCornerShape(5.dp)))
-                Text(labels[i],fontSize=12.sp)
+        var picked by remember(values,labels){mutableIntStateOf(-1)}
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom){
+            values.forEachIndexed{i,n->Column(Modifier.weight(1f).clickable{picked=i}.padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                val color=MaterialTheme.colorScheme.primary
+                Box(Modifier.fillMaxWidth(.59f).height((84f*n/high+1).dp).background(color.copy(if(picked<0||picked==i)1f else .45f),RoundedCornerShape(4.dp)))
+                Text(if(values.size==12)labels[i].removeSuffix("월") else labels[i],fontSize=11.sp,maxLines=1)
             }}
         }
+        Text(if(picked in labels.indices)labels[picked]+(if(values.size==7)"요일" else "")+" · "+String.format("%,d",values[picked])+(if(values.size==7)"개" else "자") else "막대를 누르면 수치가 표시됩니다.",fontSize=13.sp)
     }
     @Composable fun Viewer(){
         val id=zoom
@@ -827,6 +904,113 @@ class Main:ComponentActivity(){
                 }.graphicsLayer{scaleX=scale;scaleY=scale;translationX=pan.x;translationY=pan.y})}
                 IconButton(onClick={zoom=""},modifier=Modifier.align(Alignment.TopEnd).safeDrawingPadding()){
                     Icon(Icons.Default.Close,"닫기",tint=Color.White)
+                }
+            }
+        }
+    }
+    @Composable fun SelectNotes(link:Boolean){
+        val n=draft
+        val options=remember(notes,link){active.filterNot{link&&it.id==n?.id}}
+        var chosen by remember{mutableStateOf(if(link)n?.links.orEmpty().toSet() else emptySet<String>())}
+        var term by remember{mutableStateOf("")}
+        var format by remember{mutableStateOf("md")}
+        var pics by remember{mutableStateOf(false)}
+        val filtered=options.filter{"${it.day} ${it.title} ${it.body}".contains(term,true)}
+        Dialog({dialog=""},properties=DialogProperties(usePlatformDefaultWidth=false)){
+            Surface(shape=round,modifier=Modifier.safeDrawingPadding().imePadding().padding(12.dp).widthIn(max=580.dp).fillMaxHeight(.94f)){
+                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    Text(if(link)"기록 연결" else "내보내기",fontSize=21.sp,fontWeight=FontWeight.Bold)
+                    OutlinedTextField(term,{term=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("제목, 본문, 날짜 검색")})
+                    LazyColumn(Modifier.weight(1f)){
+                        if(!link)item{
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                listOf("md","pdf","json").forEach{f->
+                                    FilterChip(f==format,{format=f},{Text(if(f=="md")"Markdown" else f.uppercase())})
+                                }
+                            }
+                            Row(verticalAlignment=Alignment.CenterVertically){
+                                Text("사진 포함",Modifier.weight(1f));Switch(pics,{pics=it})
+                            }
+                            Text("암호화되지 않은 파일입니다. 보관 장소에 유의하세요.",fontSize=13.sp,color=MaterialTheme.colorScheme.error)
+                            Row{
+                                TextButton(onClick={chosen=options.map{it.id}.toSet()}){Text("전체 선택")}
+                                TextButton(onClick={chosen=emptySet()}){Text("선택 해제")}
+                            }
+                        }
+                        if(filtered.isEmpty())item{Text("표시할 기록이 없습니다.")}
+                        items(filtered,key={it.id}){o->
+                            val checked=o.id in chosen
+                            Row(Modifier.fillMaxWidth().clickable{chosen=if(checked)chosen-o.id else chosen+o.id}.padding(vertical=10.dp),
+                                verticalAlignment=Alignment.CenterVertically){
+                                Checkbox(checked,null)
+                                Column(Modifier.weight(1f).padding(start=12.dp)){
+                                    Text(o.day.label(),fontSize=12.sp)
+                                    Text(o.heading,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+                        Text("${chosen.size}개",Modifier.weight(1f))
+                        TextButton(onClick={dialog=""}){Text("취소")}
+                        Button(enabled=!busy&&(link||chosen.isNotEmpty()),onClick={
+                            dialog=""
+                            if(link&&n!=null)change(n.copy(links=chosen.toList()))
+                            else {
+                                exporting=Export(options.filter{it.id in chosen},format,pics)
+                                external=true
+                                try{output.launch("Haru-${LocalDate.now()}.$format")}
+                                catch(e:Exception){external=false;exporting=null;toast("저장 위치를 열 수 없습니다")}
+                            }
+                        }){Text(if(link)"적용" else "저장")}
+                    }
+                }
+            }
+        }
+    }
+    @Composable fun PatternPad(visible:Boolean,submit:(String)->Unit){
+        val action by rememberUpdatedState(submit)
+        var path by remember{mutableStateOf("")}
+        var end by remember{mutableStateOf(Offset.Zero)}
+        val c=MaterialTheme.colorScheme.primary
+        val dim=MaterialTheme.colorScheme.onSurface.copy(.38f)
+        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+            Canvas(Modifier.widthIn(max=300.dp).fillMaxWidth().aspectRatio(1f).pointerInput(busy){
+                if(busy)return@pointerInput
+                awaitEachGesture{
+                    val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                    down.consume()
+                    val step=size.width/3f
+                    fun hit(pt:Offset){
+                        for(i in 0..8){
+                            val center=Offset((i%3+.5f)*step,(i/3+.5f)*step)
+                            if((pt-center).getDistance()<step*.34f)path=addPoint(path,i)
+                        }
+                        end=pt
+                    }
+                    path="";hit(down.position)
+                    while(true){
+                        val e=awaitPointerEvent(PointerEventPass.Initial)
+                        val finger=e.changes.firstOrNull{it.id==down.id}?:break
+                        val up=finger.changedToUp()
+                        finger.consume()
+                        if(!finger.pressed){
+                            if(up&&path.isNotEmpty())action(path)
+                            break
+                        }
+                        hit(finger.position)
+                    }
+                    path=""
+                }
+            }){
+                val step=size.width/3f
+                fun point(i:Int)=Offset((i%3+.5f)*step,(i/3+.5f)*step)
+                if(visible)path.forEachIndexed{i,ch->
+                    drawLine(c,point(ch.digitToInt()),if(i==path.lastIndex)end else point(path[i+1].digitToInt()),4.dp.toPx(),StrokeCap.Round)
+                }
+                repeat(9){i->
+                    val used=visible&&i.digitToChar() in path
+                    drawCircle(if(used)c else dim,if(used)10.dp.toPx() else 6.dp.toPx(),point(i))
                 }
             }
         }
