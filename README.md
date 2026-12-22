@@ -1,3 +1,11 @@
+# 하루 0.2 · Android
+
+현재 개발 버전은 [네이티브 앱](native/README.md)입니다. Kotlin과 Jetpack Compose를 사용합니다. **업데이트하기 전에 0.1에서 백업 파일을 저장하세요.** 설치 후 설정에서 백업을 복원합니다.
+
+기존 웹 시안과 빌드 스크립트는 0.1 보관용입니다. 0.2 빌드는 native 폴더에서 진행합니다.
+
+---
+
 # 하루 0.1
 Android 9 이상, 최신 Android System WebView 권장. 인터넷 권한 없음.
 웹 시안은 assets/Haru.html을 Chrome에서 연다. 앱과 별도 저장된다.
