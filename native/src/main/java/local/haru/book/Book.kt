@@ -32,15 +32,21 @@ fun open(raw:ByteArray,k:SecretKey):ByteArray {
 }
 
 data class Part(val text:String="",val pic:String="",val id:String=uid(),val width:Int=100)
-data class Note(val id:String=uid(), val day:LocalDate=LocalDate.now(),
+data class Memo(val quote:String,val content:String,val offset:Int,val block:String,val id:String=uid())
+data class Note @JvmOverloads constructor(val id:String=uid(), val day:LocalDate=LocalDate.now(),
     val time:String=LocalTime.now().toString().take(5),val title:String="",
-    val parts:List<Part> = listOf(Part()),val deleted:Long=0,val links:List<String> = emptyList()) {
+    val parts:List<Part> = listOf(Part()),val deleted:Long=0,val links:List<String> = emptyList(),
+    val until:Long=0,val memos:List<Memo> = emptyList()) {
+    fun sealedNow()=until>LocalDate.now().toEpochDay()
+
     val body get()=parts.joinToString("\n"){it.text}
     val heading get()=title.ifBlank {body.trim().lineSequence().first().ifBlank {"사진 기록"}}
     val count get()=parts.sumOf { it.text.codePointCount(0,it.text.length) }
     val tags get()=Regex("""(?:^|\s)#([\p{L}\p{N}_-]+)""").findAll("$title\n$body").map{it.groupValues[1]}.distinct().toList()
     fun json()=JSONObject().put("id",id).put("day",day.toString()).put("time",time)
-        .put("title",title).put("deleted",deleted).put("links",JSONArray(links)).put("parts",JSONArray().apply{
+        .put("until",until).put("memos",JSONArray().apply{memos.forEach{
+            put(JSONObject().put("id",it.id).put("quote",it.quote).put("content",it.content).put("offset",it.offset).put("block",it.block))
+        }}).put("title",title).put("deleted",deleted).put("links",JSONArray(links)).put("parts",JSONArray().apply{
             parts.forEach {put(JSONObject().put("text",it.text).put("pic",it.pic).put("id",it.id).put("width",it.width))}
         })
 }
@@ -51,6 +57,8 @@ fun readNote(o:JSONObject):Note {
     return Note(o.getString("id"),LocalDate.parse(o.getString("day")),o.getString("time"),
         o.getString("title"),p,o.optLong("deleted"),o.optJSONArray("links")?.let{arr->
             List(arr.length()){arr.getString(it)}.distinct()
+        }.orEmpty(),o.optLong("until"),o.optJSONArray("memos")?.let{a->
+            List(a.length()){a.getJSONObject(it).run{Memo(getString("quote"),getString("content"),getInt("offset"),getString("block"),getString("id"))}}
         }.orEmpty())
 }
 
@@ -73,6 +81,9 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
         db.beginTransaction()
         try { f();db.setTransactionSuccessful() } finally {db.endTransaction()}
     }
+    fun usage()=listOf("notes","photos","revisions").map{table->
+        db.rawQuery("SELECT coalesce(sum(length(data)),0) FROM $table",null).use{it.moveToFirst();it.getLong(0)}
+    }
     private fun decode(b:ByteArray)=readNote(JSONObject(String(open(b,key),Charsets.UTF_8)))
     fun all()=db.rawQuery("SELECT data FROM notes",null).use {c->
         buildList {while(c.moveToNext())add(decode(c.getBlob(0)))}
@@ -80,11 +91,13 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
     fun history(id:String)=db.rawQuery("SELECT stamp,data FROM revisions WHERE id=? ORDER BY rowid DESC",arrayOf(id)).use{c->
         buildList {while(c.moveToNext())add(c.getLong(0) to decode(c.getBlob(1)))}
     }
-    fun save(n:Note,before:Note?=null)=transaction {
+    fun save(n:Note,before:Note?=null){transaction {
         if(before!=null) db.execSQL("INSERT INTO revisions VALUES(?,?,?)",arrayOf(n.id,System.currentTimeMillis(),seal(before.json().toString().toByteArray(),key)))
         db.execSQL("INSERT OR REPLACE INTO notes VALUES(?,?)",arrayOf(n.id,seal(n.json().toString().toByteArray(),key)))
     }
-    fun purge(ids:List<String>)=transaction {
+        if(!db.inTransaction())backupChanged(ctx,listOf(n.id))
+    }
+    fun purge(ids:List<String>){transaction {
         ids.forEach {id-> for(t in listOf("notes","revisions")) db.delete(t,"id=?",arrayOf(id)) }
         val keep=mutableSetOf<String>()
         for(t in listOf("notes","revisions")) db.rawQuery("SELECT data FROM $t",null).use{c->
@@ -94,6 +107,8 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
             while(c.moveToNext())if(c.getString(0) !in keep)add(c.getString(0))
         }}
         unused.forEach{db.delete("photos","id=?",arrayOf(it))}
+    }
+        backupChanged(ctx,ids)
     }
     private fun putPhoto(id:String,b:ByteArray){
         require(b.size<1500000)
@@ -137,6 +152,9 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
         val v=f.getInt("version");require(v in 1..2)
         val bytes=(if(v==1) f.getString("iv").bytes() else byteArrayOf())+f.getString("cipher").bytes()
         val raw=String(open(bytes,derive(p,f.getString("salt"))),Charsets.UTF_8)
+        return restoreData(v,raw)
+    }
+    fun restoreData(v:Int,raw:String,photoSource:((String)->ByteArray)?=null):Int{
         var count=0
         transaction {
             val existing=all().associateBy{it.id}.toMutableMap()
@@ -160,9 +178,9 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
                 val mapping=mutableMapOf<String,String>()
                 fun mapped(n:Note)=n.copy(parts=n.parts.map{part->
                     if(part.pic.isBlank())part else part.copy(pic=mapping.getOrPut(part.pic){
-                        val b=photos.getString(part.pic).bytes()
+                        val b=photoSource?.invoke(part.pic)?:photos.getString(part.pic).bytes()
                         val old=runCatching{photo(part.pic)}.getOrNull()
-                        if(old!=null&&old.contentEquals(b))part.pic else uid().also{putPhoto(it,b)}
+                        if(old!=null&&old.contentEquals(b))part.pic else (if(old==null)part.pic else uid()).also{putPhoto(it,b)}
                     })
                 })
                 val notes=obj.getJSONArray("notes");val ids=mutableMapOf<String,String>()
@@ -186,6 +204,7 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
                 }
             }
         }
+        if(count>0)backupChanged(ctx,all().map{it.id})
         return count
     }
 }

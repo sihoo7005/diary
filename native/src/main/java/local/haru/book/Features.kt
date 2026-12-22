@@ -35,3 +35,17 @@ fun addPoint(path:String,next:Int):String{
     }
     return path+next
 }
+
+fun memoRange(m:Memo,part:Part,parts:List<Part>):IntRange?{
+    if(m.quote.isEmpty()||part.pic.isNotEmpty())return null
+    val original=parts.find{it.id==m.block&&it.text.contains(m.quote)}
+    val anchor=original?:parts.singleOrNull{it.text.contains(m.quote)}?:return null
+    if(anchor.id!=part.id)return null
+    val i=if(part.text.startsWith(m.quote,m.offset))m.offset else part.text.indexOf(m.quote)
+    return i until i+m.quote.length
+}
+fun shortCount(n:Int,width:Float):String{
+    if(n.toString().length*7<=width||n<1000)return n.toString()
+    val (d,suffix)=when{n>=100000000->100000000 to "억";n>=10000->10000 to "만";else->1000 to "천"}
+    return (n/d).toString()+(if(n/d<10&&n%d>=d/10)"."+((n%d)/(d/10)) else "")+suffix
+}
