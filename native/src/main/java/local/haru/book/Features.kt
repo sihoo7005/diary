@@ -49,3 +49,35 @@ fun shortCount(n:Int,width:Float):String{
     val (d,suffix)=when{n>=100000000->100000000 to "억";n>=10000->10000 to "만";else->1000 to "천"}
     return (n/d).toString()+(if(n/d<10&&n%d>=d/10)"."+((n%d)/(d/10)) else "")+suffix
 }
+
+fun rediscoveryWeight(age:Long,since:Long?):Double {
+    val a=age.coerceIn(0L,180L)/180.0
+    val b=since?.coerceIn(0L,60L)?.div(60.0)?:1.0
+    return a*a*b*b
+}
+
+fun pickPast(notes:List<Note>,now:Long,read:Map<String,*>,unit:Double):Note? {
+    val weighted=notes.mapNotNull{n->
+        if(n.deleted!=0L||n.until>now)return@mapNotNull null
+        val elapsed=(read[n.id] as? Long)?.let{now-it}
+        val weight=rediscoveryWeight(now-n.day.toEpochDay(),elapsed)
+        if(weight>0.0)n to weight else null
+    }
+    var target=unit*weighted.sumOf{it.second}
+    for((n,w) in weighted){if(target<w)return n;target-=w}
+    return weighted.lastOrNull()?.first
+}
+
+fun linkedDraft(source:Note,quote:String,day:LocalDate=LocalDate.now()):Note{
+    val prefix=if(quote.isBlank())"" else quote.lineSequence().joinToString("\n"){"> $it"}+"\n\n"
+    return Note(day=day,parts=listOf(Part(text=prefix)),links=listOf(source.id))
+}
+
+fun previewText(body:String,query:String):String {
+    val text=body.trim().replace(Regex("\\s+")," ")
+    val pos=text.indexOf(query.trim().replace(Regex("\\s+")," "),ignoreCase=true)
+    if(pos<=18)return text
+    var start=pos-12
+    if(text[start].isLowSurrogate())start--
+    return "…"+text.drop(start)
+}

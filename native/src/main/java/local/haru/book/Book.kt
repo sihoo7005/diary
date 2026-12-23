@@ -117,6 +117,7 @@ class Book(val ctx:Context):SQLiteOpenHelper(ctx,"haru_native.db",null,1) {
     internal fun photo(id:String)=db.rawQuery("SELECT data FROM photos WHERE id=?",arrayOf(id)).use{c->
         check(c.moveToFirst());open(c.getBlob(0),key)
     }
+    fun thumbnail(id:String):Bitmap?=photo(id).let{BitmapFactory.decodeByteArray(it,0,it.size,BitmapFactory.Options().apply{inSampleSize=8})}
     fun bitmap(id:String):Bitmap?=photo(id).let{BitmapFactory.decodeByteArray(it,0,it.size)}
     fun addPhotos(uris:List<Uri>):List<Part> {
         val result=mutableListOf<Part>()

@@ -1,14 +1,13 @@
 package local.haru.book
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-
 import androidx.compose.ui.semantics.*
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.accounts.AccountManager
 import androidx.activity.result.IntentSenderRequest
 import com.google.android.gms.auth.api.identity.Identity
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.drawBehind
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -58,7 +57,6 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import java.security.MessageDigest
 import java.util.concurrent.Executors
-
 fun Modifier.swipe(move:(Int)->Unit)=pointerInput(move){
     var dx=0f
     detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
@@ -121,7 +119,26 @@ class Main:ComponentActivity(){
     private var today by mutableLongStateOf(LocalDate.now().toEpochDay())
     private var route by mutableStateOf("")
     private var sealDay by mutableLongStateOf(0)
-    private var memo by mutableStateOf<Memo?>(null)
+    private data class Visit(val id:String,val first:Int,val offset:Int,val field:String,val caret:Int,val random:Boolean)
+    private val visits=mutableListOf<Visit>()
+    private val views by lazy{getSharedPreferences("haru_reads",MODE_PRIVATE)}
+    private var randomMode by mutableStateOf(false)
+    private var editorState=LazyListState()
+    private val homeState=LazyListState()
+    private val searchState=LazyListState()
+    private var selectedText=""
+    private var quoteForLink=""
+    private fun drawPast(){
+        if(busy)return
+        val date=LocalDate.now().toEpochDay()
+        val candidate=pickPast(notes,date,views.all,kotlin.random.Random.nextDouble())
+        if(candidate==null){toast("오늘 다시 볼 수 있는 과거 기록이 없습니다");return}
+        if(draft==null)edit(candidate,random=true)
+        else finishEdit(next=candidate,replace=true)
+    }
+    private fun goBackFromEditor()=finishEdit(back=true)
+    private fun visit(n:Note)=Visit(n.id,editorState.firstVisibleItemIndex,editorState.firstVisibleItemScrollOffset,focusId,cursor,randomMode)
+
     private val active get()=notes.filter{it.deleted==0L&&it.until<=today}.sortedWith(compareByDescending<Note>{it.day}.thenByDescending{it.time})
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
     private fun job(action:suspend ()->Unit){
@@ -216,10 +233,20 @@ class Main:ComponentActivity(){
                 }
             })
     }
-    private fun edit(n:Note?){
-        base=n;draft=n?:Note(day=if(page==0&&!timeline)day else LocalDate.now())
-        undo.clear();redo.clear();saved=if(n==null)"자동 저장" else "저장됨"
-        focusId=draft!!.parts.last().id;cursor=draft!!.parts.last().text.length
+    private fun edit(n:Note?,restore:Visit?=null,random:Boolean=false,fresh:Boolean=false){
+        if(n!=null&&(n.sealedNow()||n.deleted!=0L))return
+        if(draft==null)visits.clear()
+        val value=n?:Note(day=if(page==0&&!timeline)day else LocalDate.now())
+        base=if(fresh)null else n
+        undo.clear();redo.clear();selectedText=""
+        saved=if(n==null||fresh)"자동 저장" else "저장됨"
+        focusId=restore?.field?:value.parts.last().id
+        val length=if(focusId=="title")value.title.length else value.parts.find{it.id==focusId}?.text?.length?:0
+        cursor=restore?.caret?.coerceIn(0,length)?:length
+        editorState=LazyListState(restore?.first?:0,restore?.offset?:0)
+        randomMode=restore?.random?:random
+        draft=value
+        if(n!=null&&!fresh)views.edit().putLong(n.id,LocalDate.now().toEpochDay()).apply()
     }
     private fun change(n:Note,track:Boolean=true){
         val old=draft?:return
@@ -241,14 +268,30 @@ class Main:ComponentActivity(){
             true
         }catch(c:CancellationException){throw c}catch(e:Exception){saved="저장 실패";toast("저장 실패");false}
     }
-    private fun finishEdit(next:Note?=null,trash:Boolean=false){
+    private fun finishEdit(next:Note?=null,trash:Boolean=false,back:Boolean=false,replace:Boolean=false,newLink:Boolean=false){
         val n=draft?:return
+        val current=visit(n)
         job{
             pending?.cancelAndJoin()
-            val empty=notes.none{it.id==n.id}&&n==Note(id=n.id,day=n.day,time=n.time,parts=listOf(n.parts.first()))&&n.parts.first().text.isEmpty()&&n.parts.first().pic.isEmpty()
+            val empty=notes.none{it.id==n.id}&&n.title.isBlank()&&n.body.isBlank()&&n.parts.none{it.pic.isNotEmpty()}
+            if(empty&&newLink){toast("먼저 원래 일기에 내용을 입력하세요");return@job}
             val updated=if(trash)n.copy(deleted=System.currentTimeMillis()) else n
             if(!empty&&(saved!="저장됨"||trash)&&!persist(updated,base))return@job
-            if(next!=null)edit(next) else {draft=null;undo.clear();redo.clear()}
+            if(back||trash){
+                while(visits.isNotEmpty()){
+                    val v=visits.removeAt(visits.lastIndex)
+                    val previous=notes.find{it.id==v.id&&it.deleted==0L&&!it.sealedNow()}?:continue
+                    edit(previous,v)
+                    return@job
+                }
+            }
+            if(next!=null||newLink){
+                if(!replace&&!empty)visits.add(current)
+                if(newLink)edit(linkedDraft(n,quoteForLink),fresh=true)
+                else edit(next,random=replace)
+            }else{
+                visits.clear();draft=null;undo.clear();redo.clear();selectedText="";randomMode=false
+            }
         }
     }
     private val images=registerForActivityResult(PickMultipleVisualMedia()){uris->
@@ -313,7 +356,7 @@ class Main:ComponentActivity(){
                             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)){Password("잠금 해제")}
                         }
                     }else{
-                        BackHandler(draft!=null||page!=0){if(draft!=null)finishEdit() else if(page==4&&section!=0)section=0 else page=0}
+                        BackHandler(draft!=null||page!=0){if(draft!=null)goBackFromEditor() else if(page==4&&section!=0)section=0 else page=0}
                         val entry=draft
                         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
                             AnimatedContent(entry!=null,transitionSpec={
@@ -357,7 +400,7 @@ class Main:ComponentActivity(){
     @Composable fun Header(s:String){
         Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
             Text(s,fontSize=27.sp,letterSpacing=(-.6).sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-
+            if(s=="하루.")Tool(Mark.Dice,!busy){drawPast()}
         }
     }
     @Composable fun CardNote(n:Note,click:()->Unit={edit(n)}){
@@ -401,7 +444,7 @@ class Main:ComponentActivity(){
         items(a,key={it.id}){CardNote(it)}
     }
     @Composable fun Search(){
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){
+        LazyColumn(state=searchState,verticalArrangement=Arrangement.spacedBy(10.dp)){
             item{Header("검색")}
             item{OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("제목, 내용, 날짜, #태그")},singleLine=true,
                 trailingIcon={IconButton(onClick={query=""}){Icon(Icons.Default.Clear,"지우기")}})}
@@ -411,7 +454,7 @@ class Main:ComponentActivity(){
     }
     @Composable fun Home(){
         val a=notes.filter{it.deleted==0L}.sortedWith(compareByDescending<Note>{it.day}.thenByDescending{it.time})
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
+        LazyColumn(state=homeState,verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
             item{Header("하루.")}
             item{
                 Box(Modifier.fillMaxWidth().clip(round).background(MaterialTheme.colorScheme.primary.copy(.13f))){
@@ -431,7 +474,6 @@ class Main:ComponentActivity(){
                     }
                 }
             }
-
             item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Row(Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)){
                     listOf(Mark.Calendar,Mark.ListView).forEachIndexed{i,icon->
@@ -514,12 +556,13 @@ class Main:ComponentActivity(){
             requestId=if(isTitle)"title" else part.id
             change(if(isTitle)n.copy(title=first+tail) else n.copy(parts=n.parts.map{if(it.id==part.id)part.copy(text=first+tail) else it}))
         }
-        val list=rememberLazyListState()
+        val list=remember(n.id){editorState}
         val scroll=rememberCoroutineScope()
         Column{
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Tool(Mark.Back,!busy){finishEdit()}
+                Tool(Mark.Back,!busy){goBackFromEditor()}
                 Text("$saved · ${n.count}자",Modifier.weight(1f),fontSize=12.sp)
+                if(randomMode)Tool(Mark.Dice,!busy){drawPast()}
                 Tool(Mark.Lock,!busy){
                     val d=LocalDate.now().plusDays(1)
                     DatePickerDialog(this@Main,{_,y,m,i->
@@ -545,15 +588,15 @@ class Main:ComponentActivity(){
             }
             LazyColumn(Modifier.weight(1f),state=list,verticalArrangement=Arrangement.spacedBy(8.dp)){
                 item{
-                    var title by remember{mutableStateOf(TextFieldValue(n.title))}
+                    var title by remember{mutableStateOf(TextFieldValue(n.title,TextRange(if(focusId=="title")cursor.coerceIn(0,n.title.length) else 0)))}
                     val tr=remember{FocusRequester()}
                     LaunchedEffect(requestId,n.title){
                         if(requestId=="title"){title=TextFieldValue(n.title,TextRange(cursor.coerceIn(0,n.title.length)));tr.requestFocus();requestId=""}
                     }
                     TextField(if(title.text==n.title)title else TextFieldValue(n.title,TextRange(n.title.length)),{v->
-                        title=v;focusId="title";cursor=v.selection.end
+                        title=v;focusId="title";cursor=v.selection.end;selectedText=v.text.substring(v.selection.min,v.selection.max)
                         if(v.text!=n.title)change(n.copy(title=v.text))
-                    },Modifier.fillMaxWidth().focusRequester(tr).onFocusChanged{if(it.isFocused){focusId="title";cursor=title.selection.end}},singleLine=true,
+                    },Modifier.fillMaxWidth().focusRequester(tr).onFocusChanged{if(it.isFocused){selectedText="";focusId="title";cursor=title.selection.end}},singleLine=true,
                         textStyle=TextStyle(fontSize=23.sp,fontWeight=FontWeight.Bold),placeholder={Text("제목 (선택)")},colors=fields(),enabled=!busy)
                 }
                 items(n.parts,key={it.id}){part->
@@ -613,7 +656,7 @@ class Main:ComponentActivity(){
                             }
                         }
                     }else{
-                        var tf by remember{mutableStateOf(TextFieldValue(part.text))}
+                        var tf by remember{mutableStateOf(TextFieldValue(part.text,TextRange(if(focusId==part.id)cursor.coerceIn(0,part.text.length) else 0)))}
                         val value=if(tf.text==part.text)tf else TextFieldValue(part.text,TextRange((if(focusId==part.id)cursor else tf.selection.end).coerceIn(0,part.text.length)))
                         val bring=remember{BringIntoViewRequester()}
                         val req=remember{FocusRequester()}
@@ -632,41 +675,18 @@ class Main:ComponentActivity(){
                                 bring.bringIntoView(Rect(rect.left,rect.top,rect.right+10f,rect.bottom+120f))
                             }
                         }
-                        val marks=n.memos.mapNotNull{m->memoRange(m,part,n.parts)}
-                        val accent=MaterialTheme.colorScheme.primary
                         androidx.compose.foundation.text.BasicTextField(value,{v->
-                            tf=v;focusId=part.id;cursor=v.selection.end
+                            tf=v;focusId=part.id;cursor=v.selection.end;selectedText=v.text.substring(v.selection.min,v.selection.max)
                             if(v.text!=part.text)change(n.copy(parts=n.parts.map{if(it.id==part.id)it.copy(text=v.text)else it}))
-                        },Modifier.fillMaxWidth().bringIntoViewRequester(bring).focusRequester(req).onFocusChanged{if(it.isFocused){focusId=part.id;cursor=value.selection.end}},
-                            visualTransformation=VisualTransformation{original->
-                                val marked=buildAnnotatedString{
-                                    append(original)
-                                    marks.filter{it.last<original.length}.forEach{addStyle(SpanStyle(textDecoration=TextDecoration.Underline,color=accent),it.first,it.last+1)}
-                                }
-                                TransformedText(marked,OffsetMapping.Identity)
-                            },enabled=!busy,onTextLayout={layout=it},textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=17.sp,lineHeight=30.sp),cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
+                        },Modifier.fillMaxWidth().bringIntoViewRequester(bring).focusRequester(req).onFocusChanged{if(it.isFocused){selectedText="";focusId=part.id;cursor=value.selection.end}},
+                            enabled=!busy,onTextLayout={layout=it},textStyle=TextStyle(color=MaterialTheme.colorScheme.onSurface,fontSize=17.sp,lineHeight=30.sp),cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
                             minLines=if(n.parts.size==1)9 else 2,decorationBox={inner->
                                 Box(Modifier.padding(12.dp)){
                                     if(part.text.isEmpty()&&n.parts.size==1)Text("오늘의 이야기와 #태그",color=MaterialTheme.colorScheme.onSurfaceVariant)
                                     inner()
-                                    val selected=value.selection
-                                    val attached=n.memos.filter{memoRange(it,part,n.parts)!=null}
-                                    if(!selected.collapsed||attached.isNotEmpty()){
-                                        val offset=if(!selected.collapsed)selected.min else memoRange(attached.first(),part,n.parts)!!.first
-                                        val top=layout?.let{if(offset<=it.layoutInput.text.length)it.getLineTop(it.getLineForOffset(offset)) else 0f}?:0f
-                                        IconButton(onClick={
-                                            if(!selected.collapsed){memo=Memo(part.text.substring(selected.min,selected.max),"",selected.min,part.id);dialog="메모"}
-                                            else if(attached.size==1){memo=attached.first();dialog="메모"}else dialog="메모 목록"
-                                        },modifier=Modifier.size(28.dp).align(Alignment.TopEnd).offset(x=26.dp,y=with(LocalDensity.current){top.toDp()})){
-                                            Bubble()
-                                        }
-                                    }
                                 }
                             })
                     }
-                }
-                if(n.memos.isNotEmpty())item{
-                    IconButton(onClick={dialog="메모 목록"}){Bubble()}
                 }
                 val linked=related(n,active)
                 if(linked.isNotEmpty())item{Text("연결된 기록 · 오래된 순",fontWeight=FontWeight.Bold)}
@@ -689,7 +709,7 @@ class Main:ComponentActivity(){
                     matches.forEach{(tag,_)->TextButton(onClick={insertTag(tag)}){Text("#$tag")}}
                 }
             }else Row(Modifier.fillMaxWidth().height(54.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
-                Tool(Mark.Link,!busy){dialog="기록 연결"}
+                Tool(Mark.Link,!busy){quoteForLink=selectedText;dialog="기록 연결"}
                 Tool(Mark.Photo,!busy){external=true;images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))}
                 Tool(Mark.Tag,!busy){
                     insertTag("")
@@ -706,7 +726,7 @@ class Main:ComponentActivity(){
     @Composable fun Settings(){
         val titles=listOf("설정","화면","작성","보안","알림","Google Drive · 저장 공간","데이터 관리","앱 정보")
         val marks=listOf(Mark.Settings,Mark.Display,Mark.Pen,Mark.Lock,Mark.Bell,Mark.Cloud,Mark.Folder,Mark.Info)
-        val detail=listOf("","테마, 포인트 색상, 전환 속도","태그 자동완성","앱 잠금, 생체 인증, 유예 시간","작성 알림, 봉인 해제","자동 백업, 복원, 저장 용량","휴지통, 파일 백업, 내보내기","하루 0.6")
+        val detail=listOf("","테마, 포인트 색상, 전환 속도","태그 자동완성","앱 잠금, 생체 인증, 유예 시간","작성 알림, 봉인 해제","자동 백업, 복원, 저장 용량","휴지통, 파일 백업, 내보내기","하루 0.7")
         AnimatedContent(section,transitionSpec={
             val dir=if(targetState==0)-1 else 1
             (slideInHorizontally(tween(ms(210))){dir*it/5}+fadeIn(tween(ms(180)))) togetherWith
@@ -799,7 +819,7 @@ class Main:ComponentActivity(){
                                 }
                                 7->{
                                     Text("하루",fontSize=24.sp,fontWeight=FontWeight.Bold)
-                                    Text("버전 0.6")
+                                    Text("버전 0.7")
                                     HorizontalDivider()
                                     Text("앱을 삭제하거나 기기를 바꾸기 전에 백업을 보관하세요.",fontSize=14.sp)
                                 }
@@ -885,7 +905,7 @@ class Main:ComponentActivity(){
     }
     @Composable fun Dialogs(){
         val mode=dialog
-        if(mode in listOf("날짜 잠금","메모","메모 목록","드라이브 복원","드라이브 연결")){ExtraDialog(mode);return}
+        if(mode in listOf("날짜 잠금","드라이브 복원","드라이브 연결")){ExtraDialog(mode);return}
         if(mode=="기록 연결"||mode=="내보내기"){SelectNotes(mode=="기록 연결");return}
         AlertDialog(onDismissRequest={if(!busy)dialog=""},confirmButton={
             if(mode=="휴지통"||mode=="수정 이력")TextButton(onClick={dialog=""},enabled=!busy){Text("닫기")}
@@ -1040,6 +1060,7 @@ class Main:ComponentActivity(){
             }
         }
     }
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable fun SelectNotes(link:Boolean){
         val n=draft
         val options=remember(notes,link,today){active.filterNot{link&&it.id==n?.id}}
@@ -1052,6 +1073,13 @@ class Main:ComponentActivity(){
             Surface(shape=round,modifier=Modifier.safeDrawingPadding().imePadding().padding(12.dp).widthIn(max=580.dp).fillMaxHeight(.94f)){
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     Text(if(link)"기록 연결" else "내보내기",fontSize=21.sp,fontWeight=FontWeight.Bold)
+                    if(link&&n!=null){
+                        TextButton(enabled=!busy,onClick={dialog="";finishEdit(newLink=true)}){
+                            Glyph(Mark.Plus,MaterialTheme.colorScheme.primary,18)
+                            Text(if(quoteForLink.isBlank())"  연결된 새 기록 작성" else "  선택한 문장을 인용해 새 기록 작성")
+                        }
+                        if(quoteForLink.isNotBlank())Text(quoteForLink,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
+                    }
                     OutlinedTextField(term,{term=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("제목, 본문, 날짜 검색")})
                     LazyColumn(Modifier.weight(1f)){
                         if(!link)item{
@@ -1072,14 +1100,35 @@ class Main:ComponentActivity(){
                         if(filtered.isEmpty())item{Text("표시할 기록이 없습니다.")}
                         items(filtered,key={it.id}){o->
                             val checked=o.id in chosen
-                            Row(Modifier.fillMaxWidth().clickable{chosen=if(checked)chosen-o.id else chosen+o.id}.padding(vertical=10.dp),
-                                verticalAlignment=Alignment.CenterVertically){
-                                Checkbox(checked,null)
-                                Column(Modifier.weight(1f).padding(start=12.dp)){
-                                    Text(o.day.label(),fontSize=12.sp)
-                                    Text(o.heading,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            var expanded by androidx.compose.runtime.saveable.rememberSaveable(o.id){mutableStateOf(false)}
+                            fun toggle(){chosen=if(checked)chosen-o.id else chosen+o.id}
+                            val tap=if(link)Modifier.combinedClickable(onClick={toggle()},onLongClickLabel="본문 펼치기 또는 접기",onLongClick={expanded=!expanded})
+                                else Modifier.clickable{toggle()}
+                            Row(Modifier.fillMaxWidth().then(tap).padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                    Text(o.day.label(),fontSize=12.sp,color=MaterialTheme.colorScheme.primary)
+                                    if(!link||o.title.isNotBlank())Text(if(link)o.title else o.heading,maxLines=1,fontWeight=FontWeight.SemiBold,overflow=TextOverflow.Ellipsis)
+                                    if(link){
+                                        val body=if(expanded)o.body else previewText(o.body,term)
+                                        if(body.isNotBlank())Text(body,fontSize=14.sp,lineHeight=20.sp,maxLines=if(expanded)Int.MAX_VALUE else 3,
+                                            overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if(o.tags.isNotEmpty())Text(o.tags.joinToString(" "){"#$it"},fontSize=12.sp,maxLines=if(expanded)Int.MAX_VALUE else 1,
+                                            overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.primary)
+                                    }
                                 }
+                                val photo=o.parts.firstOrNull{it.pic.isNotEmpty()}?.pic
+                                if(link&&photo!=null){
+                                    val thumb by produceState<ImageBitmap?>(null,photo){
+                                        value=withContext(Dispatchers.IO){runCatching{book.thumbnail(photo)?.asImageBitmap()}.getOrNull()}
+                                    }
+                                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)){
+                                        thumb?.let{Image(it,"첨부 사진",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+                                    }
+                                }
+                                Checkbox(checked,null)
                             }
+                            HorizontalDivider()
                         }
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
@@ -1145,15 +1194,6 @@ class Main:ComponentActivity(){
                     drawCircle(if(used)c else dim,if(used)10.dp.toPx() else 6.dp.toPx(),point(i))
                 }
             }
-        }
-    }
-    @Composable fun Bubble(){
-        val c=MaterialTheme.colorScheme.primary
-        Canvas(Modifier.size(19.dp)){
-            val w=size.width
-            drawRoundRect(c,size=androidx.compose.ui.geometry.Size(w,w*.76f),cornerRadius=androidx.compose.ui.geometry.CornerRadius(w*.2f))
-            drawPath(Path().apply{moveTo(w*.2f,w*.6f);lineTo(w*.2f,w);lineTo(w*.6f,w*.6f);close()},c)
-            for(i in 1..3)drawCircle(Color.White,w*.055f,Offset(w*i/4,w*.38f))
         }
     }
     private var email=""
@@ -1250,13 +1290,10 @@ class Main:ComponentActivity(){
     }
     @Composable fun ExtraDialog(mode:String){
         val n=draft
-        val entry=memo
-        var value by remember(entry){mutableStateOf(entry?.content.orEmpty())}
-        val list=mode=="메모 목록"
         AlertDialog(onDismissRequest={dialog=""},dismissButton={
-            TextButton(onClick={dialog=""}){Text(if(list)"닫기" else "취소")}
+            TextButton(onClick={dialog=""}){Text("취소")}
         },confirmButton={
-            if(!list)Button(enabled=!busy&&(mode!="메모"||value.isNotBlank()),onClick={
+            Button(enabled=!busy,onClick={
                 dialog=""
                 when(mode){
                     "드라이브 연결"->connect()
@@ -1264,12 +1301,11 @@ class Main:ComponentActivity(){
                         val total=withContext(Dispatchers.IO){restoreCloud(this@Main,book)}
                         reload();toast("${total}개 복원")
                     }
-                    "메모"->if(n!=null&&entry!=null)change(n.copy(memos=n.memos.filterNot{it.id==entry.id}+entry.copy(content=value)))
                     "날짜 잠금"->if(n!=null)job{
                         pending?.cancelAndJoin()
                         val closed=n.copy(until=sealDay)
                         if(persist(closed,base)){
-                            draft=null;undo.clear();redo.clear();history=emptyList();memo=null
+                            draft=null;undo.clear();redo.clear();history=emptyList();visits.clear();randomMode=false
                             plan(this@Main,notes)
                         }
                     }
@@ -1281,18 +1317,6 @@ class Main:ComponentActivity(){
                     "드라이브 연결"->Text("선택한 계정의 Haru Backup 폴더에 모든 기록과 사진을 평문으로 자동 백업합니다. 봉인된 기록과 이전 버전도 파일을 열면 읽을 수 있습니다.")
                     "드라이브 복원"->Text("선택한 계정의 최신 백업을 추가합니다. 기존 기록과 내용이 다르면 두 기록을 보존합니다.")
                     "날짜 잠금"->Text("${LocalDate.ofEpochDay(sealDay)}까지 앱에서 이 기록을 숨깁니다. 드라이브 백업에서는 계속 읽을 수 있습니다.")
-                    "메모"->{
-                        Text(entry?.quote.orEmpty(),maxLines=4,overflow=TextOverflow.Ellipsis)
-                        OutlinedTextField(value,{value=it},minLines=3,placeholder={Text("여백 메모")})
-                        if(n!=null&&entry in n.memos)IconButton(onClick={
-                            change(n.copy(memos=n.memos.filterNot{it.id==entry?.id}));dialog=""
-                        }){Icon(Icons.Default.Delete,"메모 삭제",tint=MaterialTheme.colorScheme.error)}
-                    }
-                    else->n?.memos?.forEach{m->
-                        Column(Modifier.fillMaxWidth().clickable{memo=m;dialog="메모"}.padding(8.dp)){
-                            Text(m.quote,fontSize=12.sp,maxLines=2);Text(m.content)
-                        }
-                    }
                 }
             }
         })

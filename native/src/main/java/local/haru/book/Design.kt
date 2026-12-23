@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 
 enum class Mark(val label:String,val data:String){
+    Dice("무작위 과거 기록","M6 3H18Q21 3 21 6V18Q21 21 18 21H6Q3 21 3 18V6Q3 3 6 3Z M7 7H7.3M16.7 7H17M12 12H12.3M7 17H7.3M16.7 17H17"),
     Photo("사진 추가","M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 17L8 12L12 16L16 11L21 16 M15 7A1.3 1.3 0 1 1 12.4 7A1.3 1.3 0 1 1 15 7"),
     Link("기록 연결","M9 7H7A5 5 0 0 0 7 17H9 M15 7H17A5 5 0 0 1 17 17H15 M8 12H16"),
     Tag("태그 삽입","M10 3L6 21M18 3L14 21M4 8H21M3 16H20"),
