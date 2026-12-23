@@ -2,6 +2,7 @@ package local.haru.book
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 
+import androidx.compose.ui.semantics.*
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.accounts.AccountManager
@@ -65,7 +66,7 @@ fun Modifier.swipe(move:(Int)->Unit)=pointerInput(move){
     }){_,d->dx+=d}
 }
 val hues=listOf(0xff216b55,0xff4263ae,0xff8653a1,0xffaf4d67,0xffa65321,0xff44616a).map{Color(it)}
-val round=RoundedCornerShape(22.dp)
+val round=RoundedCornerShape(15.dp)
 fun LocalDate.label()="${year}년 ${monthValue}월 ${dayOfMonth}일 · ${"월화수목금토일"[dayOfWeek.value-1]}"
 class Main:ComponentActivity(){
     private val book by lazy{Book(applicationContext)}
@@ -274,6 +275,7 @@ class Main:ComponentActivity(){
             reload();toast("${count}개 가져옴")
         }
     }
+    private var section by mutableIntStateOf(0)
     @Composable fun App(){
         LaunchedEffect(Unit){
             while(true){today=LocalDate.now().toEpochDay();delay(30000)}
@@ -290,11 +292,20 @@ class Main:ComponentActivity(){
         val dark=displayMode==2||displayMode==0&&isSystemInDarkTheme()
         val orig=if(dark)darkColorScheme() else lightColorScheme()
         val primary by animateColorAsState(if(dark)lerp(hues[hue],Color.White,.52f) else hues[hue],tween(ms(350)))
-        val bg by animateColorAsState(if(dark)Color(0xff131714) else Color(0xfff7f8f4),tween(ms(350)))
-        val card by animateColorAsState(if(dark)Color(0xff222724) else Color.White,tween(ms(350)))
+        val bg by animateColorAsState(if(dark)Color(0xff131714) else Color(0xfff6f7f6),tween(ms(350)))
+        val card by animateColorAsState(if(dark)Color(0xff202522) else Color.White,tween(ms(350)))
         val colors=orig.copy(primary=primary,onPrimary=if(dark)Color.Black else Color.White,
             background=bg,surface=card,surfaceContainer=card,secondaryContainer=primary.copy(alpha=.18f))
-        MaterialTheme(colorScheme=colors){
+        MaterialTheme(colorScheme=colors.copy(
+            secondary=primary,onSurfaceVariant=if(dark)Color(0xffb7c1bc) else Color(0xff56635d),
+            outlineVariant=colors.onSurface.copy(.10f),outline=colors.onSurface.copy(.33f),
+            surfaceVariant=colors.onSurface.copy(.05f),surfaceContainerHigh=card,
+            surfaceContainerHighest=lerp(card,colors.onSurface,.055f)),
+            shapes=Shapes(extraSmall=RoundedCornerShape(6.dp),small=RoundedCornerShape(9.dp),
+                medium=RoundedCornerShape(12.dp),large=round,extraLarge=RoundedCornerShape(18.dp)),
+            typography=Typography(bodyLarge=TextStyle(fontSize=16.sp,lineHeight=24.sp),
+                bodyMedium=TextStyle(fontSize=14.sp,lineHeight=21.sp),
+                labelLarge=TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium))){
             Surface(color=bg,modifier=Modifier.fillMaxSize()){
                 Column(Modifier.safeDrawingPadding().imePadding()){
                     if(locked){
@@ -302,7 +313,7 @@ class Main:ComponentActivity(){
                             Column(Modifier.verticalScroll(rememberScrollState()).padding(28.dp)){Password("잠금 해제")}
                         }
                     }else{
-                        BackHandler(draft!=null||page!=0){if(draft!=null)finishEdit() else page=0}
+                        BackHandler(draft!=null||page!=0){if(draft!=null)finishEdit() else if(page==4&&section!=0)section=0 else page=0}
                         val entry=draft
                         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
                             AnimatedContent(entry!=null,transitionSpec={
@@ -321,17 +332,17 @@ class Main:ComponentActivity(){
                             }
                             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
-                        if(entry==null)NavigationBar(containerColor=card){
+                        if(entry==null)NavigationBar(containerColor=card,tonalElevation=0.dp,windowInsets=WindowInsets(0,0,0,0)){
                             val labels=listOf("홈","통계","작성","검색","설정")
-                            val icons=listOf(Icons.Default.Home,Icons.Default.DateRange,Icons.Default.Add,Icons.Default.Search,Icons.Default.Settings)
+                            val icons=listOf(Mark.Home,Mark.Chart,Mark.Plus,Mark.Search,Mark.Settings)
                             repeat(5){i->
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    if(i==2)FilledIconButton(onClick={edit(null)},enabled=!busy,modifier=Modifier.size(54.dp),shape=RoundedCornerShape(18.dp)){
-                                        Icon(Icons.Default.Add,"새 일기",Modifier.size(30.dp))
-                                    }else Column(Modifier.fillMaxWidth().clickable(enabled=!busy){page=i}.padding(vertical=8.dp),
+                                    if(i==2)FilledIconButton(onClick={edit(null)},enabled=!busy,modifier=Modifier.size(48.dp),shape=RoundedCornerShape(14.dp)){
+                                        Box(Modifier.semantics{contentDescription="새 일기"}){Glyph(Mark.Plus,colors.onPrimary,26)}
+                                    }else Column(Modifier.fillMaxWidth().clickable(enabled=!busy){section=0;page=i}.padding(vertical=8.dp),
                                         horizontalAlignment=Alignment.CenterHorizontally){
                                         val c=if(i==page)primary else colors.onSurfaceVariant
-                                        Icon(icons[i],null,tint=c);Text(labels[i],fontSize=12.sp,color=c)
+                                        Glyph(icons[i],c,23);Text(labels[i],fontSize=12.sp,color=c,modifier=Modifier.padding(top=4.dp))
                                     }
                                 }
                             }
@@ -345,8 +356,8 @@ class Main:ComponentActivity(){
     }
     @Composable fun Header(s:String){
         Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
-            Text(s,fontSize=26.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-            if(pref.contains("hash"))IconButton(onClick={lockNow();autoAuth()}){Icon(Icons.Default.Lock,"잠그기")}
+            Text(s,fontSize=27.sp,letterSpacing=(-.6).sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+
         }
     }
     @Composable fun CardNote(n:Note,click:()->Unit={edit(n)}){
@@ -409,23 +420,30 @@ class Main:ComponentActivity(){
                         val w=size.width;val h=size.height
                         drawCircle(Color(0xffe7a35d),h*.125f,Offset(w*.81f,h*.32f))
                         for(i in 0..2)drawPath(Path().apply{
-                            moveTo(w*.15f,h);quadraticBezierTo(w*.76f,h*(.14f+i*.31f),w,h*(.53f+i*.11f))
+                            moveTo(w*.15f,h);quadraticTo(w*.76f,h*(.14f+i*.31f),w,h*(.53f+i*.11f))
                             lineTo(w,h);close()
                         },c.copy(.23f+i*.19f))
                     }
                     Column(Modifier.padding(22.dp)){
                         Text(LocalDate.now().label(),fontSize=13.sp)
                         Text("오늘의 한 장",Modifier.padding(vertical=14.dp),fontSize=27.sp,fontWeight=FontWeight.Bold)
-                        Button(onClick={day=LocalDate.now();edit(null)},enabled=!busy){Text("＋ 일기 쓰기")}
+                        Button(onClick={day=LocalDate.now();edit(null)},enabled=!busy,shape=RoundedCornerShape(10.dp)){Text("일기 쓰기")}
                     }
                 }
             }
 
-            item{Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                FilterChip(!timeline,{timeline=false},{Text("달력")})
-                FilterChip(timeline,{timeline=true},{Text("타임라인")})
-                TextButton(onClick={day=LocalDate.now();timeline=false}){Text("오늘")}
-                if(!timeline)TextButton(onClick={collapsed=!collapsed}){Text(if(collapsed)"펼치기" else "접기")}
+            item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Row(Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)){
+                    listOf(Mark.Calendar,Mark.ListView).forEachIndexed{i,icon->
+                        val selected=timeline==(i==1)
+                        Box(Modifier.background(if(selected)MaterialTheme.colorScheme.primary.copy(.12f) else Color.Transparent,RoundedCornerShape(11.dp))){
+                            Tool(icon,selected=selected){timeline=i==1}
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick={day=LocalDate.now();timeline=false;collapsed=false}){Text("오늘")}
+                if(!timeline)Tool(if(collapsed)Mark.Down else Mark.Up){collapsed=!collapsed}
             }}
             if(!timeline){
                 item{
@@ -433,9 +451,9 @@ class Main:ComponentActivity(){
                     Surface(shape=round){
                         if(!collapsed)Column(Modifier.padding(10.dp).swipe{day=day.plusMonths(it.toLong())}){
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                                TextButton(onClick={day=day.minusMonths(1)}){Text("〈")}
+                                Tool(Mark.Left){day=day.minusMonths(1)}
                                 Text("${day.year}년 ${day.monthValue}월",fontWeight=FontWeight.Bold)
-                                TextButton(onClick={day=day.plusMonths(1)}){Text("〉")}
+                                Tool(Mark.Right){day=day.plusMonths(1)}
                             }
                             AnimatedContent(YearMonth.from(day),transitionSpec={
                                 val dir=if(targetState>initialState)1 else -1
@@ -500,9 +518,9 @@ class Main:ComponentActivity(){
         val scroll=rememberCoroutineScope()
         Column{
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick={finishEdit()}){Icon(Icons.Default.ArrowBack,"돌아가기")}
+                Tool(Mark.Back,!busy){finishEdit()}
                 Text("$saved · ${n.count}자",Modifier.weight(1f),fontSize=12.sp)
-                IconButton(enabled=!busy,onClick={
+                Tool(Mark.Lock,!busy){
                     val d=LocalDate.now().plusDays(1)
                     DatePickerDialog(this@Main,{_,y,m,i->
                         val date=LocalDate.of(y,m+1,i)
@@ -510,9 +528,9 @@ class Main:ComponentActivity(){
                     },d.year,d.monthValue-1,d.dayOfMonth).apply{
                         datePicker.minDate=d.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                     }.show()
-                }){Icon(Icons.Default.Lock,"봉인 해제일 선택",Modifier.size(18.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant.copy(.65f))}
-                IconButton(onClick={dialog="휴지통으로 이동"}){Icon(Icons.Default.Delete,"휴지통")}
-                Button(onClick={finishEdit()},enabled=!busy){Text("완료")}
+                }
+                Tool(Mark.Trash,!busy){dialog="휴지통으로 이동"}
+                Tool(Mark.Check,!busy,selected=true){finishEdit()}
             }
             Row(Modifier.fillMaxWidth().swipe{dir->
                 val a=active;val idx=a.indexOfFirst{it.id==n.id}
@@ -523,7 +541,7 @@ class Main:ComponentActivity(){
                     DatePickerDialog(this@Main,{_,y,m,d->change(n.copy(day=LocalDate.of(y,m+1,d)))},n.day.year,n.day.monthValue-1,n.day.dayOfMonth).show()
                 }){Text(n.day.label())}
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick={job{history=withContext(worker){book.history(n.id)};dialog="수정 이력"}}){Text("이력")}
+                Tool(Mark.History,!busy){job{history=withContext(worker){book.history(n.id)};dialog="수정 이력"}}
             }
             LazyColumn(Modifier.weight(1f),state=list,verticalArrangement=Arrangement.spacedBy(8.dp)){
                 item{
@@ -665,28 +683,57 @@ class Main:ComponentActivity(){
                 }
                 item{Spacer(Modifier.height(64.dp))}
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
-                if(matches.isNotEmpty()){
+            HorizontalDivider()
+            if(matches.isNotEmpty()){
+                Row(Modifier.fillMaxWidth().height(54.dp).horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically){
                     matches.forEach{(tag,_)->TextButton(onClick={insertTag(tag)}){Text("#$tag")}}
-                }else{
-                TextButton(onClick={dialog="기록 연결"},enabled=!busy){Text("연결")}
-                TextButton(onClick={external=true;images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))},enabled=!busy){Text("＋ 사진")}
-                TextButton(onClick={
+                }
+            }else Row(Modifier.fillMaxWidth().height(54.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
+                Tool(Mark.Link,!busy){dialog="기록 연결"}
+                Tool(Mark.Photo,!busy){external=true;images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))}
+                Tool(Mark.Tag,!busy){
                     insertTag("")
                     val idx=n.parts.indexOfFirst{it.id==focusId}
                     if(idx>=0)scroll.launch{list.animateScrollToItem(idx+1)}
-                }){Text("# 태그")}
-                TextButton(onClick={redo.add(n);change(undo.removeAt(undo.lastIndex),false)},enabled=undo.isNotEmpty()&&!busy){Text("실행 취소")}
-                TextButton(onClick={undo.add(n);change(redo.removeAt(redo.lastIndex),false)},enabled=redo.isNotEmpty()&&!busy){Text("다시 실행")}
                 }
+                Tool(Mark.Undo,undo.isNotEmpty()&&!busy){redo.add(n);change(undo.removeAt(undo.lastIndex),false)}
+                Tool(Mark.Redo,redo.isNotEmpty()&&!busy){undo.add(n);change(redo.removeAt(redo.lastIndex),false)}
             }
         }
     }
     @Composable fun fields()=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
         focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent)
     @Composable fun Settings(){
-        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Header("설정")
+        val titles=listOf("설정","화면","작성","보안","알림","Google Drive · 저장 공간","데이터 관리","앱 정보")
+        val marks=listOf(Mark.Settings,Mark.Display,Mark.Pen,Mark.Lock,Mark.Bell,Mark.Cloud,Mark.Folder,Mark.Info)
+        val detail=listOf("","테마, 포인트 색상, 전환 속도","태그 자동완성","앱 잠금, 생체 인증, 유예 시간","작성 알림, 봉인 해제","자동 백업, 복원, 저장 용량","휴지통, 파일 백업, 내보내기","하루 0.6")
+        AnimatedContent(section,transitionSpec={
+            val dir=if(targetState==0)-1 else 1
+            (slideInHorizontally(tween(ms(210))){dir*it/5}+fadeIn(tween(ms(180)))) togetherWith
+                (slideOutHorizontally(tween(ms(180))){-dir*it/5}+fadeOut(tween(ms(140))))
+        }){index->
+            Column(Modifier.fillMaxSize()){
+                if(index==0)Header("설정") else Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Tool(Mark.Back){section=0}
+                    Text(titles[index],fontSize=21.sp,fontWeight=FontWeight.SemiBold)
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=32.dp),
+                    verticalArrangement=Arrangement.spacedBy(14.dp)){
+                    if(index==0){
+                        for(group in listOf(1..4,5..6,7..7)){
+                            Surface(shape=round){
+                                Column{
+                                    for(i in group){
+                                        if(i!=group.first)HorizontalDivider(Modifier.padding(start=52.dp,end=16.dp))
+                                        SettingLine(titles[i],marks[i],detail[i],!busy){section=i}
+                                    }
+                                }
+                            }
+                        }
+                    }else Surface(shape=round,modifier=Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                            when(index){
+                                1->{
             Text("화면 모드",fontWeight=FontWeight.Bold)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 listOf("시스템","라이트","다크").forEachIndexed{i,s->
@@ -708,14 +755,14 @@ class Main:ComponentActivity(){
                     FilterChip(speed==v,{speed=v;pref.edit().putFloat("speed",v).apply()},{Text(if(v==0f)"끄기" else "$v×")})
                 }
             }
-            HorizontalDivider()
-            Text("작성",fontWeight=FontWeight.Bold)
+                                }
+                                2->{
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("태그 자동완성",Modifier.weight(1f))
                 Switch(suggest,{suggest=it;pref.edit().putBoolean("suggest",it).apply()})
             }
-            HorizontalDivider()
-            Text("보안 · 앱 잠금",fontWeight=FontWeight.Bold)
+                                }
+                                3->{
             Text("잠금 유예 시간")
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 listOf(0L,10L,30L,60L,300L,600L).forEach{v->
@@ -724,7 +771,7 @@ class Main:ComponentActivity(){
                 }
             }
             Text("사진·백업 파일 선택은 잠금에서 제외됩니다.",fontSize=13.sp)
-            Row{
+            Row(Modifier.horizontalScroll(rememberScrollState())){
                 TextButton(onClick={dialog="숫자 잠금"}){Text("숫자 4–6자리")}
                 TextButton(onClick={dialog="비밀번호 설정"}){Text("비밀번호")}
                 TextButton(onClick={dialog="패턴 설정"}){Text("패턴")}
@@ -741,17 +788,26 @@ class Main:ComponentActivity(){
                 }
                 TextButton(onClick={dialog="잠금 끄기"}){Text("잠금 끄기")}
             }
-            HorizontalDivider()
-            MoreSettings()
-            HorizontalDivider()
-            Text("데이터 관리",fontWeight=FontWeight.Bold)
-            listOf("휴지통","백업 저장","백업 복원","내보내기").forEach{s->
-                OutlinedButton(onClick={dialog=s},modifier=Modifier.fillMaxWidth(),enabled=!busy){Text(s)}
+                                }
+                                4,5->MoreSettings(index)
+                                6->{
+                                    listOf("휴지통","백업 저장","백업 복원","내보내기").forEachIndexed{i,t->
+                                        if(i>0)HorizontalDivider()
+                                        SettingLine(t,listOf(Mark.Trash,Mark.Folder,Mark.History,Mark.Right)[i],
+                                            if(i==0)"30일 후 자동 삭제" else if(i==3)"Markdown · PDF · JSON" else "암호화 파일",!busy){dialog=t}
+                                    }
+                                }
+                                7->{
+                                    Text("하루",fontSize=24.sp,fontWeight=FontWeight.Bold)
+                                    Text("버전 0.6")
+                                    HorizontalDivider()
+                                    Text("앱을 삭제하거나 기기를 바꾸기 전에 백업을 보관하세요.",fontSize=14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            HorizontalDivider()
-            Text("앱 정보",fontWeight=FontWeight.Bold)
-            Text("하루 0.5  ·  기기 내 저장\n휴지통의 기록은 30일 후 앱을 열 때 삭제됩니다.\n삭제나 기기 변경 전 백업을 보관하세요.",fontSize=13.sp)
-            Spacer(Modifier.height(20.dp))
         }
     }
     @Composable fun Password(mode:String){
@@ -889,9 +945,9 @@ class Main:ComponentActivity(){
         Column(Modifier.verticalScroll(rememberScrollState()).swipe{offset(it)},verticalArrangement=Arrangement.spacedBy(12.dp)){
             Header("통계")
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                TextButton(onClick={offset(-1)}){Text("〈")}
+                Tool(Mark.Left){offset(-1)}
                 Text(if(annual)"${m.year}년" else "${m.year}년 ${m.monthValue}월",fontSize=19.sp)
-                TextButton(onClick={offset(1)}){Text("〉")}
+                Tool(Mark.Right){offset(1)}
             }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(!annual,{annual=false},{Text("월간")})
@@ -1151,7 +1207,7 @@ class Main:ComponentActivity(){
             })
         }
     }
-    @Composable fun MoreSettings(){
+    @Composable fun MoreSettings(index:Int){
         var tick by remember{mutableIntStateOf(0)}
         DisposableEffect(Unit){
             val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,_->tick++}
@@ -1159,10 +1215,7 @@ class Main:ComponentActivity(){
             onDispose{pref.unregisterOnSharedPreferenceChangeListener(listener)}
         }
         val version=tick
-        var expanded by remember{mutableStateOf(false)}
-        var alerts by remember{mutableStateOf(false)}
-        OutlinedButton(onClick={alerts=!alerts},modifier=Modifier.fillMaxWidth()){Text("알림  "+if(alerts)"−" else "＋")}
-        if(alerts)key(version){
+        if(index==4)key(version){
             Option("매일 작성 알림","daily"){plan(this@Main,notes)}
             val m=pref.getInt("minutes",1260)
             TextButton(onClick={android.app.TimePickerDialog(this@Main,{_,h,i->
@@ -1171,8 +1224,7 @@ class Main:ComponentActivity(){
             Option("이미 작성한 날은 생략","skip",true)
             Option("봉인 해제 알림","release"){plan(this@Main,notes)}
         }
-        OutlinedButton(onClick={expanded=!expanded},modifier=Modifier.fillMaxWidth()){Text("Google Drive · 저장 공간  "+if(expanded)"−" else "＋")}
-        if(expanded){
+        if(index==5){
             val sizes by produceState(listOf<Long>(),notes){value=withContext(Dispatchers.IO){book.usage()}}
             fun size(x:Long)=if(x<1048576)"%.1f KB".format(x/1024.0) else "%.1f MB".format(x/1048576.0)
             if(sizes.size==3)Text("기기 내 데이터\n기록 ${size(sizes[0])}  ·  사진 ${size(sizes[1])}  ·  이력 ${size(sizes[2])}",fontSize=13.sp)
